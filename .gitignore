@@ -1,3 +1,4 @@
 dji-mic-buttons
 *.wav
 *.log
+build/

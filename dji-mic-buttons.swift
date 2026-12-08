@@ -12,7 +12,7 @@
 // (BlackHole 2ch) that the dictation app records from. The Mac never opens the mic as a Bluetooth
 // headset (SCO); that would stop the stream and with it the buttons.
 //
-// Usage: dji-mic-buttons [--key option] [--device "BlackHole 2ch"] [--gain 20] [--hex] [--mic AA-BB-..] [--dry] [--selftest FILE]
+// Usage: dji-mic-buttons [--key option] [--no-power] [--device "BlackHole 2ch"] [--gain 20] [--hex] [--mic AA-BB-..] [--dry] [--selftest FILE]
 //   --hex   no virtual device: record between two link presses, `hex transcribe`, paste.
 import AVFoundation
 import AppKit
@@ -89,7 +89,7 @@ let holdKeys: [String: (CGKeyCode, UInt64)] = [
     "control": (62, CGEventFlags.maskControl.rawValue | 0x2000),
     "command": (54, CGEventFlags.maskCommand.rawValue | 0x10),
 ]
-let holdKeyName = arg("--key") ?? "option"
+let holdKeyName = arg("--key") ?? "option", powerIsEnter = !args.contains("--no-power")
 let holdKey: (CGKeyCode, UInt64) = holdKeys[holdKeyName] ?? { print("--key must be one of: \(holdKeys.keys.sorted().joined(separator: ", "))"); exit(2) }()
 func setHoldKey(_ down: Bool) {
     guard !dry else { return }
@@ -245,8 +245,8 @@ final class Spp: NSObject, IOBluetoothRFCOMMChannelDelegate {
             let powerStart = m[11] & 0x80 != 0 && Date().timeIntervalSince(lastPower) > 1.5
             if m[11] & 0x80 != 0 { lastPower = Date() }
             if powerStart {
-                log("POWER press" + (holding ? " (ignored while dictating)" : " -> Enter"))
-                if !holding { tap(36) }
+                log("POWER press" + (holding || !powerIsEnter ? " (ignored)" : " -> Enter"))
+                if !holding && powerIsEnter { tap(36) }
             }
             if m[12] == 1, Date().timeIntervalSince(lastPress) > 0.5 {
                 lastPress = Date()
