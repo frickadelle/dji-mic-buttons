@@ -7,20 +7,8 @@ import IOBluetooth
 import ServiceManagement
 import SwiftUI
 
-struct DictationApp: Identifiable {
-    let name: String, bundleID: String
-    let key: String?  // hold-to-talk key the app uses by default; nil = records whole meetings, no key
-    var id: String { bundleID }
-    var url: URL? { NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) }
-}
-
-let knownApps = [
-    DictationApp(name: "Hex", bundleID: "anomaly.hex", key: "option"),
-    DictationApp(name: "Wispr Flow", bundleID: "com.electron.wispr-flow", key: "fn"),
-    DictationApp(name: "FluidVoice", bundleID: "com.FluidApp.app", key: "fn"),
-    DictationApp(name: "superwhisper", bundleID: "com.superduper.superwhisper", key: "option"),
-    DictationApp(name: "Granola", bundleID: "com.granola.app", key: nil),
-]
+// Keys Link can hold, with the SF Symbol a Mac keyboard prints on them.
+let holdKeys: [(id: String, symbol: String)] = [("fn", "globe"), ("control", "control"), ("option", "option"), ("command", "command")]
 
 @MainActor final class Model: ObservableObject {
     @Published var streaming = false
@@ -32,17 +20,15 @@ let knownApps = [
     @Published var lines: [String] = []
     // Settings live in UserDefaults; a change restarts the helper with the new arguments.
     let d = UserDefaults.standard
-    @Published var appID: String { didSet { d.set(appID, forKey: "app"); applyApp(); restart() } }
     @Published var key: String { didSet { d.set(key, forKey: "key"); restart() } }
     @Published var powerIsEnter: Bool { didSet { d.set(powerIsEnter, forKey: "power"); restart() } }
     var loginItem: Bool {
         get { SMAppService.mainApp.status == .enabled }
         set { try? newValue ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister(); objectWillChange.send() }
     }
-    private var helper: Process?, quitting = false
+    private var helper: Process?, quitting = false, restarting = false
 
     init() {
-        appID = d.string(forKey: "app") ?? "anomaly.hex"
         key = d.string(forKey: "key") ?? "option"
         powerIsEnter = d.object(forKey: "power") as? Bool ?? true
         refresh(); start()
@@ -69,13 +55,14 @@ let knownApps = [
         p.terminationHandler = { _ in
             Task { @MainActor in
                 self.helper = nil; self.streaming = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 5) { self.start() }  // keep it alive
+                // A settings change restarts at once; a crash waits so it cannot spin.
+                DispatchQueue.main.asyncAfter(deadline: .now() + (self.restarting ? 0.2 : 5)) { self.restarting = false; self.start() }
             }
         }
         do { try p.run(); helper = p } catch { handle("cannot start helper: \(error)") }
     }
 
-    func restart() { helper?.terminate() }  // the termination handler starts it again with the new settings
+    func restart() { restarting = true; helper?.terminate() }  // the termination handler starts it again with the new settings
     func quit() { quitting = true; helper?.terminate(); NSApp.terminate(nil) }
 
     func handle(_ line: String) {
@@ -85,16 +72,6 @@ let knownApps = [
         if line.contains("-> built-in mic ->") { builtInMic = true }
         if line.contains("built-in mic off") { builtInMic = false }
         lines = Array((lines + [line]).suffix(6))
-    }
-
-    // Hex can be configured from its CLI; other apps get a hint in the window.
-    func applyApp() {
-        if let k = knownApps.first(where: { $0.id == appID })?.key { key = k }
-        guard appID == "anomaly.hex", FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/hex") else { return }
-        for a in [["microphone", "BlackHole 2ch"], ["sound_effects", "false"]] {
-            let p = Process(); p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/hex"); p.arguments = ["settings", "set"] + a
-            try? p.run(); p.waitUntilExit()
-        }
     }
 
     func installBlackHole() {
@@ -130,6 +107,30 @@ struct Row<Trailing: View>: View {
     }
 }
 
+// Looks like a key on a Mac keyboard; the selected one is lit.
+struct KeyCap: View {
+    let symbol: String, name: String, selected: Bool
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            // Same layout as a Mac keyboard: symbol top right, name bottom left; the fn key swaps them.
+            VStack(spacing: 0) {
+                HStack { Spacer(); if name == "fn" { Text("fn").font(.system(size: 11)) } else { Image(systemName: symbol).font(.system(size: 12)) } }
+                Spacer(minLength: 0)
+                HStack { if name == "fn" { Image(systemName: symbol).font(.system(size: 12)) } else { Text(name).font(.system(size: 10)).lineLimit(1).fixedSize() }; Spacer(minLength: 0) }
+            }
+            .padding(6).frame(maxWidth: .infinity, minHeight: 50, maxHeight: 50)
+            .foregroundStyle(selected ? Color.white : Color.primary)
+            .background(RoundedRectangle(cornerRadius: 7).fill(selected ? Color.accentColor : Color(nsColor: .controlBackgroundColor))
+                .shadow(color: .black.opacity(0.25), radius: 0.5, y: 1))
+            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(selected ? 0 : 0.12)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
 struct SwitchRow: View {
     let title: String
     @Binding var isOn: Bool
@@ -154,8 +155,6 @@ struct Section<Content: View>: View {
 struct Panel: View {
     @ObservedObject var m: Model
     @State private var showLog = false
-    var installed: [DictationApp] { knownApps.filter { $0.url != nil } }
-    var current: DictationApp? { knownApps.first { $0.id == m.appID } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -182,30 +181,12 @@ struct Panel: View {
                 }
             }
 
-            Section(title: "Dictation app") {
-                Group {
-                    if installed.isEmpty { Text("No known dictation app found.").font(.caption) }
-                    ForEach(installed) { a in
-                        Button { m.appID = a.id } label: {
-                            HStack {
-                                Image(systemName: m.appID == a.id ? "largecircle.fill.circle" : "circle")
-                                Image(nsImage: NSWorkspace.shared.icon(forFile: a.url!.path)).resizable().frame(width: 18, height: 18)
-                                Text(a.name)
-                                Spacer()
-                                Text(a.key.map { "hold \($0)" } ?? "meetings").font(.caption).foregroundStyle(.secondary)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    Text(current?.id == "anomaly.hex" ? "Hex is set to BlackHole 2ch with sounds off."
-                         : "In \(current?.name ?? "the app"): microphone → \"System Default\" or \"BlackHole 2ch\", sounds off.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Link holds").font(.caption).foregroundStyle(.secondary)
-                        Picker("Link holds", selection: $m.key) {
-                            ForEach(["option", "fn", "control", "command"], id: \.self) { Text($0).tag($0) }
-                        }.pickerStyle(.segmented).labelsHidden()
-                    }
+            Section(title: "Link holds this key") {
+                HStack(spacing: 8) {
+                    ForEach(holdKeys, id: \.id) { k in KeyCap(symbol: k.symbol, name: k.id, selected: m.key == k.id) { m.key = k.id } }
                 }
+                Text("Use the key your dictation app listens to (Hex: option, Wispr Flow and FluidVoice: fn). Set its microphone to \"System Default\" or \"BlackHole 2ch\" and turn its sounds off.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 4) {
