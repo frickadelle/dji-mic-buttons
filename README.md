@@ -51,7 +51,20 @@ Restart it once after that:
 launchctl kickstart -k gui/$(id -u)/com.github.dji-mic-buttons
 ```
 
-Other apps (Wispr Flow, FluidVoice, Zoom, …): select "BlackHole 2ch" as microphone. To make it the default for every app, pick it in System Settings > Sound > Input.
+### Other dictation apps
+
+Any app with a microphone picker and a hold-to-talk key works. Set its microphone to "BlackHole 2ch", turn off its start/stop sounds, and tell the tool which key to hold:
+
+| App | Hold key (default) | Install |
+|---|---|---|
+| Hex | Option | `./install.sh` |
+| Wispr Flow | Fn | `./install.sh --key fn` |
+| FluidVoice | Fn | `./install.sh --key fn` |
+| Meeting recorders (Granola, Zoom, …) | none needed | set their microphone to "BlackHole 2ch" |
+
+`--key` accepts `option`, `fn`, `control` and `command` (right-hand keys). With `fn`, set System Settings > Keyboard > "Press 🌐 key to" to "Do Nothing", or macOS reacts to it too.
+
+Other apps (Zoom, Meet, …): select "BlackHole 2ch" as microphone. To make it the default for every app, pick it in System Settings > Sound > Input.
 
 ## Rules that keep the buttons alive
 

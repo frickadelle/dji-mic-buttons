@@ -1,7 +1,7 @@
 // dji-mic-buttons: use the buttons of a DJI Mic Mini (paired to the Mac over Bluetooth) to
 // control push-to-talk dictation apps such as Hex.
 //
-//   LINK  press -> hold the dictation key, press again -> release it
+//   LINK  press -> hold the dictation key (--key option|fn|control|command), press again -> release it
 //   POWER short press -> Enter (only when not dictating)
 //
 // How: idle or recording, the mic sends a DJI frame stream on RFCOMM channel 12 (SPP). Each
@@ -12,7 +12,7 @@
 // (BlackHole 2ch) that the dictation app records from. The Mac never opens the mic as a Bluetooth
 // headset (SCO); that would stop the stream and with it the buttons.
 //
-// Usage: dji-mic-buttons [--device "BlackHole 2ch"] [--gain 20] [--hex] [--mic AA-BB-..] [--dry] [--selftest FILE]
+// Usage: dji-mic-buttons [--key option] [--device "BlackHole 2ch"] [--gain 20] [--hex] [--mic AA-BB-..] [--dry] [--selftest FILE]
 //   --hex   no virtual device: record between two link presses, `hex transcribe`, paste.
 import AVFoundation
 import AppKit
@@ -81,18 +81,28 @@ if let i = args.firstIndex(of: "--selftest") {
 // MARK: keys
 
 var holding = false, bridge: Bridge?  // declared before use: top-level globals initialize in source order
-func setOption(_ down: Bool) {
+// The hold-to-talk key: Hex uses Option, Wispr Flow and FluidVoice use Fn by default.
+// Flags include the device-dependent bit for the right-hand key, as a real keyboard sends.
+let holdKeys: [String: (CGKeyCode, UInt64)] = [
+    "option": (61, CGEventFlags.maskAlternate.rawValue | 0x40),
+    "fn": (63, CGEventFlags.maskSecondaryFn.rawValue),
+    "control": (62, CGEventFlags.maskControl.rawValue | 0x2000),
+    "command": (54, CGEventFlags.maskCommand.rawValue | 0x10),
+]
+let holdKeyName = arg("--key") ?? "option"
+let holdKey: (CGKeyCode, UInt64) = holdKeys[holdKeyName] ?? { print("--key must be one of: \(holdKeys.keys.sorted().joined(separator: ", "))"); exit(2) }()
+func setHoldKey(_ down: Bool) {
     guard !dry else { return }
-    let e = CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: down)!  // right Option
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: holdKey.0, keyDown: down)!
     e.type = .flagsChanged
-    e.flags = down ? CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40) : []
+    e.flags = down ? CGEventFlags(rawValue: holdKey.1) : []
     e.post(tap: .cghidEventTap)
 }
 func tap(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
     guard !dry else { return }
     for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!; e.flags = flags; e.post(tap: .cghidEventTap) }
 }
-for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig) { _ in if holding { setOption(false) }; exit(0) } }  // never leave Option held
+for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig) { _ in if holding { setHoldKey(false) }; exit(0) } }  // never leave the key held
 
 // MARK: audio devices
 
@@ -282,7 +292,7 @@ func startDictation() {
     guard !holding else { return }
     holding = true; dictationStart = Date(); startedWithStream = spp.streaming
     if hexMode { log("LINK press -> recording"); b.rec = []; b.recording = true; return }
-    log("LINK press -> hold Option (dictation on)"); setOption(true)
+    log("LINK press -> hold \(holdKeyName) (dictation on)"); setHoldKey(true)
 }
 
 func stopDictation(_ why: String) {
@@ -292,7 +302,7 @@ func stopDictation(_ why: String) {
         b.recording = false; let pcm = b.rec; b.rec = []
         log("\(why) -> transcribing \(String(format: "%.1f", Double(pcm.count) / 48000)) s"); transcribeAndPaste(pcm); return
     }
-    log("\(why) -> release Option (dictation off)"); setOption(false)
+    log("\(why) -> release \(holdKeyName) (dictation off)"); setHoldKey(false)
 }
 
 // MARK: --hex: transcribe the recorded audio with Hex's CLI and paste it
