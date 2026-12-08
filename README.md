@@ -34,8 +34,8 @@ No virtual device? `dji-mic-buttons --hex` records between two Link presses, tra
 
 ## Install (app)
 
-1. Build it once: `./build-app.sh`. This makes `build/DJI-Mic-Buttons.zip` to share.
-2. Unzip, move **DJI Mic Buttons** to Applications and open it. The app is not notarized, so the first time right-click it and choose Open.
+1. Download `DJI-Mic-Buttons.zip` from [Releases](https://github.com/frickadelle/dji-mic-buttons/releases/latest), or build it yourself with `./build-app.sh` (needs `brew install lc3`).
+2. Unzip, move **DJI Mic Buttons** to Applications and open it. The app is not notarized: if macOS blocks it, go to System Settings › Privacy & Security and click "Open Anyway".
 3. The window shows every step with a button: pair the DJI, install BlackHole, allow Accessibility. Pick your dictation app; the app sets the hold key (and Hex's microphone) for you.
 4. Turn on "Open at login".
 
