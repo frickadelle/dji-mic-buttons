@@ -95,7 +95,7 @@ tail -f ~/Library/Application\ Support/dji-mic-buttons/dji-mic-buttons.log
 | `no audio device named BlackHole 2ch` | BlackHole is not installed or not loaded (`sudo killall coreaudiod`) |
 | Nothing happens on key presses | Accessibility permission is missing, or was reset after a rebuild |
 
-Options: `--device NAME` (virtual device, default `BlackHole 2ch`), `--gain DB` (default 20), `--hex`, `--mic ADDRESS`, `--dry` (log only, no key presses), `--selftest FILE`.
+Options: `--enter-with command|shift|option|control` (modifier for the Power Enter), `--device NAME` (virtual device, default `BlackHole 2ch`), `--gain DB` (default 20), `--hex`, `--mic ADDRESS`, `--dry` (log only, no key presses), `--selftest FILE`.
 
 ## Build and test
 

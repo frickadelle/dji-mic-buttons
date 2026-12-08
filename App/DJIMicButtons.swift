@@ -22,6 +22,7 @@ let holdKeys: [(id: String, symbol: String)] = [("fn", "globe"), ("control", "co
     let d = UserDefaults.standard
     @Published var key: String { didSet { d.set(key, forKey: "key"); restart() } }
     @Published var powerIsEnter: Bool { didSet { d.set(powerIsEnter, forKey: "power"); restart() } }
+    @Published var enterWith: String { didSet { d.set(enterWith, forKey: "enterWith"); restart() } }
     var loginItem: Bool {
         get { SMAppService.mainApp.status == .enabled }
         set { try? newValue ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister(); objectWillChange.send() }
@@ -31,6 +32,7 @@ let holdKeys: [(id: String, symbol: String)] = [("fn", "globe"), ("control", "co
     init() {
         key = d.string(forKey: "key") ?? "option"
         powerIsEnter = d.object(forKey: "power") as? Bool ?? true
+        enterWith = d.string(forKey: "enterWith") ?? "none"
         refresh(); start()
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Task { @MainActor in self.refresh() } }
     }
@@ -46,7 +48,7 @@ let holdKeys: [(id: String, symbol: String)] = [("fn", "globe"), ("control", "co
         guard !quitting, helper == nil else { return }
         let p = Process(), out = Pipe()
         p.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("dji-mic-buttons")
-        p.arguments = ["--key", key] + (powerIsEnter ? [] : ["--no-power"])
+        p.arguments = ["--key", key] + (powerIsEnter ? ["--enter-with", enterWith] : ["--no-power"])
         p.standardOutput = out; p.standardError = out
         out.fileHandleForReading.readabilityHandler = { h in
             let text = String(decoding: h.availableData, as: UTF8.self)
@@ -194,6 +196,20 @@ struct Panel: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 SwitchRow(title: "Power button = Enter", isOn: $m.powerIsEnter)
+                if m.powerIsEnter {
+                    HStack {
+                        Text("Press with Enter").foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Press with Enter", selection: $m.enterWith) {
+                            Text("nothing").tag("none")
+                            Divider()
+                            Text("⌘ command").tag("command")
+                            Text("⇧ shift").tag("shift")
+                            Text("⌥ option").tag("option")
+                            Text("⌃ control").tag("control")
+                        }.labelsHidden().fixedSize().controlSize(.small)
+                    }
+                }
                 SwitchRow(title: "Open at login", isOn: Binding(get: { m.loginItem }, set: { m.loginItem = $0 }))
             }
 
@@ -204,7 +220,7 @@ struct Panel: View {
             } label: { Button("Log") { showLog.toggle() }.buttonStyle(.plain) }.font(.caption)
 
             HStack {
-                Text("LINK: dictation on/off · POWER: Enter").font(.caption2).foregroundStyle(.secondary)
+                Text("LINK: dictation on/off · POWER: " + (!m.powerIsEnter ? "off" : m.enterWith == "none" ? "Enter" : "\(m.enterWith)+Enter")).font(.caption2).foregroundStyle(.secondary)
                 Spacer()
                 Button("Quit") { m.quit() }
             }
