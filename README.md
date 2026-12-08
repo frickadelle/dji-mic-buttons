@@ -1,0 +1,91 @@
+# dji-mic-buttons
+
+Use the buttons of a **DJI Mic Mini** (paired directly to a Mac over Bluetooth) to control dictation, while the DJI stays your microphone.
+
+| Button | Action |
+|---|---|
+| Link, short press | Start dictation (holds the right Option key) |
+| Link, press again | Stop dictation (releases Option) |
+| Power, short press | Enter, for example to send a message. Only when no dictation runs. |
+
+Built for the dictation app Hex, which dictates while Option is held. Any app with a hold-to-talk key and a microphone picker works the same way.
+
+## Why it needs BlackHole
+
+The DJI Mic Mini sends audio to a Mac in one of two ways:
+
+| Way | Audio | Buttons |
+|---|---|---|
+| As a Bluetooth headset microphone (what macOS uses by default) | yes | **no**: the mic stops sending button events while the headset audio link runs |
+| As a data stream (Bluetooth serial port, channel 12) | yes, LC3-encoded | **yes** |
+
+dji-mic-buttons reads the data stream. It decodes the audio and plays it into [BlackHole 2ch](https://github.com/ExistentialAudio/BlackHole), a free virtual audio device. Your dictation app records from "BlackHole 2ch" and hears the DJI. Because no app opens the DJI as a headset, the buttons keep working.
+
+```
+DJI Mic Mini ──Bluetooth, channel 12──► dji-mic-buttons
+                                        ├─ audio (LC3) → decode, +20 dB → BlackHole 2ch → dictation app
+                                        ├─ Link        → hold / release right Option
+                                        └─ Power       → Enter
+```
+
+No virtual device? `dji-mic-buttons --hex` records between two Link presses, transcribes with `hex transcribe` and pastes the text. You lose Hex's live overlay, output steps and history.
+
+## Install
+
+Needs macOS on Apple silicon, [Homebrew](https://brew.sh), Xcode command line tools, and the DJI Mic Mini transmitter paired in System Settings > Bluetooth.
+
+```sh
+./install.sh
+```
+
+The script installs `liblc3` and `blackhole-2ch` (asks for your password), builds the tool, starts it at login, and sets Hex to record from BlackHole with sounds off. Then allow two permissions in System Settings > Privacy & Security:
+
+1. **Bluetooth**: allow "dji-mic-buttons" when macOS asks.
+2. **Accessibility**: add `~/Library/Application Support/dji-mic-buttons/dji-mic-buttons` (it presses keys).
+
+Restart it once after that:
+
+```sh
+launchctl kickstart -k gui/$(id -u)/com.github.dji-mic-buttons
+```
+
+Other apps (Wispr Flow, FluidVoice, Zoom, …): select "BlackHole 2ch" as microphone. To make it the default for every app, pick it in System Settings > Sound > Input.
+
+## Rules that keep the buttons alive
+
+- **No app may use the DJI directly**, neither as microphone nor as speaker. That opens the headset link and the buttons go silent until it closes. The tool moves the system output off the DJI automatically; set microphones to BlackHole yourself.
+- **Turn off start/stop sounds** in your dictation app if they play through the DJI.
+- If the stream stops for 15 s, the tool reconnects the mic by itself.
+
+## Troubleshooting
+
+```sh
+tail -f ~/Library/Application\ Support/dji-mic-buttons/dji-mic-buttons.log
+```
+
+| Log line | Meaning |
+|---|---|
+| `button stream on` | Buttons are live |
+| `button stream off (is an app using the DJI as microphone?)` | Some app opened the DJI as headset. Close it or switch it to BlackHole. |
+| `no paired DJI Mic Mini found` | Pair the transmitter first, or pass `--mic AA-BB-CC-DD-EE-FF` |
+| `no audio device named BlackHole 2ch` | BlackHole is not installed or not loaded (`sudo killall coreaudiod`) |
+| Nothing happens on key presses | Accessibility permission is missing, or was reset after a rebuild |
+
+Options: `--device NAME` (virtual device, default `BlackHole 2ch`), `--gain DB` (default 20), `--hex`, `--mic ADDRESS`, `--dry` (log only, no key presses), `--selftest FILE`.
+
+## Build and test
+
+```sh
+./build.sh   # builds and runs the parser self-test on Tests/stream-idle.bin (audio payload zeroed)
+```
+
+Tested with one DJI Mic Mini transmitter, firmware 02.03.17, macOS 27, Hex. The tool only listens to the mic; it never sends commands to it.
+
+## Credits
+
+- Status message format and CRC: [jtc268/dji-mic-mini-action-button](https://github.com/jtc268/dji-mic-mini-action-button) (MIT)
+- Audio frame layout (LC3, 48 kHz, 5 ms, 111 bytes): [w1ne/stereo-bridge](https://github.com/w1ne/stereo-bridge)
+- LC3 decoder: [google/liblc3](https://github.com/google/liblc3)
+- Virtual device: [BlackHole](https://github.com/ExistentialAudio/BlackHole)
+
+Not affiliated with DJI.

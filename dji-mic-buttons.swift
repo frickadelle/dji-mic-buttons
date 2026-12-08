@@ -1,0 +1,314 @@
+// dji-mic-buttons: use the buttons of a DJI Mic Mini (paired to the Mac over Bluetooth) to
+// control push-to-talk dictation apps such as Hex.
+//
+//   LINK  press -> hold the dictation key, press again -> release it
+//   POWER short press -> Enter (only when not dictating)
+//
+// How: idle or recording, the mic sends a DJI frame stream on RFCOMM channel 12 (SPP). Each
+// 125-byte record carries one status byte and one LC3 audio frame (48 kHz, 5 ms, 111 bytes).
+// 22 status bytes form a status message: byte 12 = 01 on a link press, byte 11 bit 7 on a power
+// press (format and CRC: github.com/jtc268/dji-mic-mini-action-button; audio layout:
+// github.com/w1ne/stereo-bridge). We decode the audio and play it into a virtual input
+// (BlackHole 2ch) that the dictation app records from. The Mac never opens the mic as a Bluetooth
+// headset (SCO); that would stop the stream and with it the buttons.
+//
+// Usage: dji-mic-buttons [--device "BlackHole 2ch"] [--gain 20] [--hex] [--mic AA-BB-..] [--dry] [--selftest FILE]
+//   --hex   no virtual device: record between two link presses, `hex transcribe`, paste.
+import AVFoundation
+import AppKit
+import IOBluetooth
+
+let args = CommandLine.arguments
+func arg(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+let dry = args.contains("--dry")
+let hexMode = args.contains("--hex")
+let outputDevice = hexMode ? nil : (arg("--device") ?? "BlackHole 2ch")
+let gainDB = Float(arg("--gain") ?? "20") ?? 20  // the stream is ~20 dB quieter than the headset mic
+let sppChannel: BluetoothRFCOMMChannelID = 12
+let maxDictationSeconds = 600.0
+
+let clock = DateFormatter(); clock.dateFormat = "HH:mm:ss.SSS"
+func log(_ s: String) { print("\(clock.string(from: Date())) \(s)"); fflush(stdout) }
+
+// MARK: stream parser (pure, self-tested)
+
+func crc8(_ b: ArraySlice<UInt8>) -> UInt8 {
+    var c: UInt8 = 0x77
+    for x in b { c ^= x; for _ in 0..<8 { c = c & 1 != 0 ? (c >> 1) ^ 0x8c : c >> 1 } }
+    return c
+}
+
+final class StreamParser {
+    private var buf = [UInt8](), status = [UInt8]()
+    var onMessage: ([UInt8]) -> Void = { _ in }
+    var onAudio: (UInt8, ArraySlice<UInt8>) -> Void = { _, _ in }  // sequence, one 111-byte LC3 frame
+    func feed(_ data: [UInt8]) {
+        buf += data
+        var i = 0
+        while buf.count - i >= 4 {
+            guard buf[i] == 0xaa else { i += 1; continue }
+            let h = Int(buf[i + 1]) << 8 | Int(buf[i + 2])
+            let frames = (h >> 10) & 15, len = frames * 125 + (h & 1023)
+            guard h >> 14 == 0, frames <= 8 else { i += 1; continue }
+            guard buf.count - i >= 4 + len else { break }
+            guard buf[i + 3 + len] == 0xa5 else { i += 1; continue }
+            for f in 0..<frames {
+                let s = i + 3 + f * 125
+                if buf[s + 6] == 0x55 && buf[s + 10] == 0x10 { status(buf[s + 11]); onAudio(buf[s + 12], buf[s + 13..<s + 124]) }
+            }
+            i += 4 + len
+        }
+        buf.removeFirst(i)
+    }
+    private func status(_ b: UInt8) {
+        status.append(b); if status.count > 22 { status.removeFirst() }
+        guard status.count == 22, status[0] == 0x55, status[1] & 0x7f == 22, status[7] == 1, status[8] == 0x77,
+              crc8(status[10...]) == status[9] else { return }
+        onMessage(status); status.removeAll()
+    }
+}
+
+if let i = args.firstIndex(of: "--selftest") {
+    let d = [UInt8](try! Data(contentsOf: URL(fileURLWithPath: args[i + 1])))
+    let p = StreamParser(); var n = 0, frames = 0
+    p.onMessage = { m in n += 1; precondition(m[12] == 0) }
+    p.onAudio = { _, f in frames += 1; precondition(f.count == 111) }
+    for c in stride(from: 0, to: d.count, by: 997) { p.feed(Array(d[c..<min(c + 997, d.count)])) }  // odd chunking on purpose
+    precondition(n == 73 && frames == 1610, "expected 73 messages / 1610 frames, got \(n) / \(frames)")
+    print("selftest ok: \(n) messages, \(frames) audio frames"); exit(0)
+}
+
+// MARK: keys
+
+var holding = false, bridge: Bridge?  // declared before use: top-level globals initialize in source order
+func setOption(_ down: Bool) {
+    guard !dry else { return }
+    let e = CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: down)!  // right Option
+    e.type = .flagsChanged
+    e.flags = down ? CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x40) : []
+    e.post(tap: .cghidEventTap)
+}
+func tap(_ key: CGKeyCode, _ flags: CGEventFlags = []) {
+    guard !dry else { return }
+    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down)!; e.flags = flags; e.post(tap: .cghidEventTap) }
+}
+for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig) { _ in if holding { setOption(false) }; exit(0) } }  // never leave Option held
+
+// MARK: audio devices
+
+func devices() -> [AudioDeviceID] {
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size)
+    var ids = [AudioDeviceID](repeating: 0, count: Int(size) / 4)
+    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &ids)
+    return ids
+}
+func name(_ id: AudioDeviceID) -> String? {
+    var a = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var n: Unmanaged<CFString>?; var s = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+    return AudioObjectGetPropertyData(id, &a, 0, nil, &s, &n) == noErr ? n?.takeRetainedValue() as String? : nil
+}
+func uInt32(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32 {
+    var a = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+    var v: UInt32 = 0, s = UInt32(4); AudioObjectGetPropertyData(id, &a, 0, nil, &s, &v); return v
+}
+func builtInSpeaker() -> AudioDeviceID? {
+    devices().first { id in
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var s: UInt32 = 0; AudioObjectGetPropertyDataSize(id, &a, 0, nil, &s)
+        return s > 0 && uInt32(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
+    }
+}
+
+// Any sound played to the DJI (e.g. a dictation app's start chime) opens SCO and kills the stream, and
+// macOS makes the DJI the default output again on every reconnect. Keep both outputs on the speakers.
+func keepOutputOffMic() {
+    for sel in [kAudioHardwarePropertyDefaultOutputDevice, kAudioHardwarePropertyDefaultSystemOutputDevice] {
+        let cur = uInt32(AudioObjectID(kAudioObjectSystemObject), sel)
+        guard name(cur)?.hasPrefix("DJI") == true, var id = builtInSpeaker() else { continue }
+        var a = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, 4, &id)
+        log("output was the DJI -> moved to the built-in speakers")
+    }
+}
+
+// MARK: audio: LC3 frames -> PCM -> virtual input
+
+final class Bridge {
+    let dec: lc3_decoder_t, gain: Float
+    var lastSeq: UInt8?, pcm = [Float](repeating: 0, count: 240)
+    var ring = [Float](repeating: 0, count: 48000), r = 0, w = 0, lock = NSLock()  // r, w only grow
+    var engine: AVAudioEngine?, recording = false, rec = [Float]()
+    init(gainDB: Float) {
+        gain = pow(10, gainDB / 20)
+        dec = lc3_setup_decoder(5000, 48000, 48000, UnsafeMutableRawPointer.allocate(byteCount: Int(lc3_decoder_size(5000, 48000)), alignment: 16))
+    }
+    func push(_ seq: UInt8, _ frame: ArraySlice<UInt8>) {
+        if let l = lastSeq {
+            if seq == l { return }
+            if seq &- l > 1, seq &- l < 20 { for _ in 1..<Int(seq &- l) { decode(nil) } }  // conceal lost frames
+        }
+        lastSeq = seq; decode(frame)
+    }
+    private func decode(_ f: ArraySlice<UInt8>?) {
+        if let f { _ = f.withContiguousStorageIfAvailable { lc3_decode(dec, $0.baseAddress, 111, LC3_PCM_FORMAT_FLOAT, &pcm, 1) } }
+        else { _ = lc3_decode(dec, nil, 0, LC3_PCM_FORMAT_FLOAT, &pcm, 1) }
+        for i in 0..<240 { pcm[i] = tanh(pcm[i] * gain) }  // soft clip after the gain
+        if recording { rec += pcm }
+        lock.lock(); defer { lock.unlock() }
+        for x in pcm { ring[w % ring.count] = x; w += 1 }
+        if w - r > 9600 { r = w - 2400 }  // keep latency under 200 ms after a stall
+    }
+    func start(device: String) -> Bool {
+        guard let id = devices().first(where: { name($0) == device }) else { log("no audio device named \(device) (is BlackHole installed?)"); return false }
+        let e = AVAudioEngine(), fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        var dev = id
+        guard AudioUnitSetProperty(e.outputNode.audioUnit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &dev, 4) == noErr else { return false }
+        let src = AVAudioSourceNode(format: fmt) { [unowned self] _, _, n, abl in
+            let out = UnsafeMutableAudioBufferListPointer(abl)[0].mData!.assumingMemoryBound(to: Float.self)
+            lock.lock(); defer { lock.unlock() }
+            for i in 0..<Int(n) { if r < w { out[i] = ring[r % ring.count]; r += 1 } else { out[i] = 0 } }
+            return noErr
+        }
+        e.attach(src); e.connect(src, to: e.mainMixerNode, format: fmt)
+        do { try e.start() } catch { log("audio start failed: \(error)"); return false }
+        engine = e; log("mic audio -> \(device)")
+        // Device changes (e.g. the mic reconnecting) stop the engine; build a fresh one.
+        NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [unowned self] _ in
+            guard engine === e, !e.isRunning else { return }  // starting fires this too
+            log("audio configuration changed -> restarting"); engine = nil
+            if !start(device: device) { log("audio restart failed") }
+        }
+        return true
+    }
+}
+
+// MARK: the mic and its stream
+
+func findMic() -> IOBluetoothDevice? {
+    if let a = arg("--mic") { return IOBluetoothDevice(addressString: a) }
+    return (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice])?.first { $0.name?.hasPrefix("DJI Mic Mini") == true }
+}
+
+final class Spp: NSObject, IOBluetoothRFCOMMChannelDelegate {
+    var channel: IOBluetoothRFCOMMChannel?
+    var streaming = false, lastData = Date.distantPast, lastRx = Date(), lastPress = Date.distantPast, lastPower = Date.distantPast
+    let parser = StreamParser()
+    override init() {
+        super.init()
+        parser.onMessage = { [unowned self] m in
+            // The mic repeats a power press every ~0.55 s for ~2 s: act on the first of a burst only.
+            let powerStart = m[11] & 0x80 != 0 && Date().timeIntervalSince(lastPower) > 1.5
+            if m[11] & 0x80 != 0 { lastPower = Date() }
+            if powerStart {
+                log("POWER press" + (holding ? " (ignored while dictating)" : " -> Enter"))
+                if !holding { tap(36) }
+            }
+            if m[12] == 1, Date().timeIntervalSince(lastPress) > 0.5 {
+                lastPress = Date()
+                if holding { stopDictation("LINK press") } else { startDictation() }
+            }
+        }
+    }
+    func open() {
+        guard channel == nil, let d = findMic(), d.isConnected() else { return }
+        lastData = Date()
+        var c: IOBluetoothRFCOMMChannel?
+        if d.openRFCOMMChannelAsync(&c, withChannelID: sppChannel, delegate: self) == kIOReturnSuccess { channel = c }
+    }
+    func close() { channel?.setDelegate(nil); channel?.close(); channel = nil; streaming = false }
+    func rfcommChannelData(_ c: IOBluetoothRFCOMMChannel!, data p: UnsafeMutableRawPointer!, length n: Int) {
+        if !streaming { streaming = true; log("button stream on") }
+        lastData = Date(); lastRx = lastData; parser.feed(Array(UnsafeRawBufferPointer(start: p, count: n)))
+    }
+    func rfcommChannelClosed(_ c: IOBluetoothRFCOMMChannel!) { channel = nil }
+}
+let spp = Spp()
+let b = Bridge(gainDB: gainDB)
+if let d = outputDevice, !b.start(device: d) { exit(1) }
+spp.parser.onAudio = b.push
+bridge = b
+
+// MARK: dictation
+
+var dictationStart = Date()
+
+func startDictation() {
+    guard !holding else { return }
+    holding = true; dictationStart = Date()
+    if hexMode { log("LINK press -> recording"); b.rec = []; b.recording = true; return }
+    log("LINK press -> hold Option (dictation on)"); setOption(true)
+}
+
+func stopDictation(_ why: String) {
+    guard holding else { return }
+    holding = false
+    if hexMode {
+        b.recording = false; let pcm = b.rec; b.rec = []
+        log("\(why) -> transcribing \(String(format: "%.1f", Double(pcm.count) / 48000)) s"); transcribeAndPaste(pcm); return
+    }
+    log("\(why) -> release Option (dictation off)"); setOption(false)
+}
+
+// MARK: --hex: transcribe the recorded audio with Hex's CLI and paste it
+
+func wav(_ pcm: [Float]) -> Data {
+    var d = Data(); func u32(_ v: Int) { withUnsafeBytes(of: UInt32(v).littleEndian) { d += $0 } }
+    func u16(_ v: Int) { withUnsafeBytes(of: UInt16(v).littleEndian) { d += $0 } }
+    d += "RIFF".utf8; u32(36 + pcm.count * 2); d += "WAVEfmt ".utf8; u32(16); u16(1); u16(1); u32(48000); u32(96000); u16(2); u16(16)
+    d += "data".utf8; u32(pcm.count * 2)
+    for x in pcm { withUnsafeBytes(of: Int16(max(-1, min(1, x)) * 32767).littleEndian) { d += $0 } }
+    return d
+}
+
+func transcribeAndPaste(_ pcm: [Float]) {
+    guard pcm.count > 48000 / 2 else { log("too short, nothing to transcribe"); return }
+    DispatchQueue.global().async {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("dji-mic-buttons.wav")
+        try? wav(pcm).write(to: url)
+        let p = Process(), out = Pipe(); p.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/hex")
+        p.arguments = ["transcribe", url.path]; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { log("hex transcribe failed: \(error)"); return }
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        p.waitUntilExit(); try? FileManager.default.removeItem(at: url)
+        guard p.terminationStatus == 0, !text.isEmpty else { log("no speech heard (hex exit \(p.terminationStatus))"); return }
+        DispatchQueue.main.async { paste(text + " ") }
+    }
+}
+
+func paste(_ text: String) {
+    log("pasting \(text.count) characters")
+    guard !dry else { return }
+    let pb = NSPasteboard.general, old = pb.string(forType: .string)
+    pb.clearContents(); pb.setString(text, forType: .string)
+    tap(9, .maskCommand)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { if let old { pb.clearContents(); pb.setString(old, forType: .string) } }  // give the clipboard back
+}
+
+// MARK: main loop
+
+// Test hook: kill -USR1 simulates a link press.
+signal(SIGUSR1, SIG_IGN)
+let usr1 = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+usr1.setEventHandler { holding ? stopDictation("USR1") : startDictation() }; usr1.resume()
+
+guard findMic() != nil else { log("no paired DJI Mic Mini found; pair it in System Settings > Bluetooth"); exit(1) }
+log("ready\(dry ? " (dry run)" : ""): LINK = dictation on/off\(hexMode ? " (hex transcribe)" : ""), POWER = Enter")
+var lastReconnect = Date.distantPast
+Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+    keepOutputOffMic()
+    if holding, Date().timeIntervalSince(dictationStart) > maxDictationSeconds { stopDictation("time limit") }
+    if spp.streaming, Date().timeIntervalSince(spp.lastData) > 1.5 { spp.streaming = false; log("button stream off (is an app using the DJI as microphone?)") }
+    if holding, Date().timeIntervalSince(spp.lastData) > 3 { stopDictation("stream lost") }
+    // The mic sometimes stops the stream for good (seen after a CoreAudio restart). A fresh
+    // baseband connection brings it back.
+    if Date().timeIntervalSince(spp.lastRx) > 15, Date().timeIntervalSince(lastReconnect) > 60, let d = findMic(), d.isConnected() {
+        lastReconnect = Date(); log("stream silent for 15 s -> reconnecting the mic")
+        spp.close(); d.closeConnection()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { d.openConnection(); spp.lastData = Date(); spp.lastRx = Date() }
+        return
+    }
+    if spp.channel == nil || Date().timeIntervalSince(spp.lastData) > 4 { spp.close(); spp.open() }  // retry until it flows
+}
+NSApplication.shared.run()
