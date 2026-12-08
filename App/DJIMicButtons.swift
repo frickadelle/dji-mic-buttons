@@ -167,16 +167,19 @@ struct Panel: View {
                 }
             }
 
-            Section(title: "Setup") {
-                Group {
-                    Row(ok: m.micConnected, title: "DJI Mic Mini", detail: m.micConnected ? "Connected over Bluetooth" : m.micPaired ? "Paired, not connected: take it out of the case" : "Pair it in System Settings › Bluetooth") {
-                        if !m.micPaired { Button("Open") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings")!) } }
+            // Setup only shows what is still missing; once all is done it disappears.
+            if !(m.micConnected && m.blackHole && m.trusted) {
+                Section(title: "Setup") {
+                    if !m.micConnected {
+                        Row(ok: false, title: "DJI Mic Mini", detail: m.micPaired ? "Paired, not connected: take it out of the case" : "Pair it in System Settings › Bluetooth") {
+                            if !m.micPaired { Button("Open") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings")!) } }
+                        }
                     }
-                    Row(ok: m.blackHole, title: "BlackHole 2ch", detail: "Virtual mic that carries the DJI audio to your apps") {
-                        if !m.blackHole { Button("Install") { m.installBlackHole() } }
+                    if !m.blackHole {
+                        Row(ok: false, title: "BlackHole 2ch", detail: "Virtual mic that carries the DJI audio to your apps") { Button("Install") { m.installBlackHole() } }
                     }
-                    Row(ok: m.trusted, title: "Accessibility", detail: "Needed to press the dictation key") {
-                        if !m.trusted { Button("Allow") { m.openAccessibility() } }
+                    if !m.trusted {
+                        Row(ok: false, title: "Accessibility", detail: "Needed to press the dictation key") { Button("Allow") { m.openAccessibility() } }
                     }
                 }
             }
