@@ -9,6 +9,7 @@ import SwiftUI
 
 // Keys Link can hold, with the SF Symbol a Mac keyboard prints on them.
 let holdKeys: [(id: String, symbol: String)] = [("fn", "globe"), ("control", "control"), ("option", "option"), ("command", "command")]
+let enterKeys: [(id: String, symbol: String)] = [("shift", "shift"), ("control", "control"), ("option", "option"), ("command", "command")]
 
 @MainActor final class Model: ObservableObject {
     @Published var streaming = false
@@ -112,6 +113,7 @@ struct Row<Trailing: View>: View {
 // Looks like a key on a Mac keyboard; the selected one is lit.
 struct KeyCap: View {
     let symbol: String, name: String, selected: Bool
+    var label: String? = nil
     let action: () -> Void
     var body: some View {
         Button(action: action) {
@@ -129,7 +131,7 @@ struct KeyCap: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(name).accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(label ?? name).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -194,24 +196,23 @@ struct Panel: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                SwitchRow(title: "Power button = Enter", isOn: $m.powerIsEnter)
+            Section(title: "Power button") {
+                SwitchRow(title: "Press Enter", isOn: $m.powerIsEnter)
                 if m.powerIsEnter {
-                    HStack {
-                        Text("Press with Enter").foregroundStyle(.secondary)
-                        Spacer()
-                        Picker("Press with Enter", selection: $m.enterWith) {
-                            Text("nothing").tag("none")
-                            Divider()
-                            Text("⌘ command").tag("command")
-                            Text("⇧ shift").tag("shift")
-                            Text("⌥ option").tag("option")
-                            Text("⌃ control").tag("control")
-                        }.labelsHidden().fixedSize().controlSize(.small)
+                    // Tap a key to send it with Enter (Cmd+Enter to queue, Shift+Enter for a new line); tap it again for plain Enter.
+                    HStack(spacing: 8) {
+                        ForEach(enterKeys, id: \.id) { k in
+                            KeyCap(symbol: k.symbol, name: k.id, selected: m.enterWith == k.id, label: "Enter with \(k.id)") { m.enterWith = m.enterWith == k.id ? "none" : k.id }
+                        }
                     }
+                    Text(m.enterWith == "none" ? "Sends plain Enter. Tap a key to add it, e.g. command for Cmd+Enter."
+                         : "Sends \(m.enterWith)+Enter. Tap it again for plain Enter.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .lineLimit(2, reservesSpace: true).fixedSize(horizontal: false, vertical: true)
                 }
-                SwitchRow(title: "Open at login", isOn: Binding(get: { m.loginItem }, set: { m.loginItem = $0 }))
             }
+
+            SwitchRow(title: "Open at login", isOn: Binding(get: { m.loginItem }, set: { m.loginItem = $0 }))
 
             // A plain title only reacts on its chevron on macOS; a button makes the word clickable too.
             DisclosureGroup(isExpanded: $showLog) {
