@@ -258,9 +258,23 @@ bridge = b
 
 // MARK: dictation
 
-var optionDown = false
-NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { optionDown = $0.modifierFlags.contains(.option); updateSource() }
-func updateSource() { b.useBuiltInMic((optionDown || holding) && !spp.streaming) }
+// Is any app recording from the virtual input right now (hold, hands-free lock, meeting recorder, ...)?
+func virtualInputInUse() -> Bool {
+    guard let dev = outputDevice.flatMap({ n in devices().first { name($0) == n } }) else { return false }
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size)
+    var procs = [AudioObjectID](repeating: 0, count: Int(size) / 4)
+    AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, &size, &procs)
+    return procs.contains { p in
+        guard uInt32(p, kAudioProcessPropertyIsRunningInput) != 0 else { return false }
+        var da = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyDevices, mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+        var ds: UInt32 = 0; AudioObjectGetPropertyDataSize(p, &da, 0, nil, &ds)
+        var ids = [AudioDeviceID](repeating: 0, count: Int(ds) / 4); AudioObjectGetPropertyData(p, &da, 0, nil, &ds, &ids)
+        return ids.contains(dev)
+    }
+}
+func updateSource() { b.useBuiltInMic((holding || virtualInputInUse()) && !spp.streaming) }
 
 var dictationStart = Date(), startedWithStream = false
 
