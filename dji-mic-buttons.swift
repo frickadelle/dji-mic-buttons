@@ -113,13 +113,14 @@ func uInt32(_ id: AudioObjectID, _ sel: AudioObjectPropertySelector, _ scope: Au
     var a = AudioObjectPropertyAddress(mSelector: sel, mScope: scope, mElement: kAudioObjectPropertyElementMain)
     var v: UInt32 = 0, s = UInt32(4); AudioObjectGetPropertyData(id, &a, 0, nil, &s, &v); return v
 }
-func builtInSpeaker() -> AudioDeviceID? {
+func builtIn(_ scope: AudioObjectPropertyScope) -> AudioDeviceID? {
     devices().first { id in
-        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: scope, mElement: kAudioObjectPropertyElementMain)
         var s: UInt32 = 0; AudioObjectGetPropertyDataSize(id, &a, 0, nil, &s)
         return s > 0 && uInt32(id, kAudioDevicePropertyTransportType) == kAudioDeviceTransportTypeBuiltIn
     }
 }
+func builtInSpeaker() -> AudioDeviceID? { builtIn(kAudioObjectPropertyScopeOutput) }
 
 // Any sound played to the DJI (e.g. a dictation app's start chime) opens SCO and kills the stream, and
 // macOS makes the DJI the default output again on every reconnect. Keep both outputs on the speakers.
@@ -155,10 +156,35 @@ final class Bridge {
         if let f { _ = f.withContiguousStorageIfAvailable { lc3_decode(dec, $0.baseAddress, 111, LC3_PCM_FORMAT_FLOAT, &pcm, 1) } }
         else { _ = lc3_decode(dec, nil, 0, LC3_PCM_FORMAT_FLOAT, &pcm, 1) }
         for i in 0..<240 { pcm[i] = tanh(pcm[i] * gain) }  // soft clip after the gain
-        if recording { rec += pcm }
+        pcm.withUnsafeBufferPointer { write($0) }
+    }
+    func write(_ samples: UnsafeBufferPointer<Float>) {
+        if recording { rec += samples }
         lock.lock(); defer { lock.unlock() }
-        for x in pcm { ring[w % ring.count] = x; w += 1 }
+        for x in samples { ring[w % ring.count] = x; w += 1 }
         if w - r > 9600 { r = w - 2400 }  // keep latency under 200 ms after a stall
+    }
+    // Without the DJI stream, the virtual input would be silent. While a dictation key is held,
+    // feed it from the built-in mic instead, so the app's microphone setting never has to change.
+    var fallback: AVAudioEngine?
+    func useBuiltInMic(_ on: Bool) {
+        if !on { fallback?.inputNode.removeTap(onBus: 0); fallback?.stop(); if fallback != nil { log("built-in mic off") }; fallback = nil; return }
+        guard fallback == nil, var id = builtIn(kAudioObjectPropertyScopeInput) else { return }
+        let e = AVAudioEngine(), input = e.inputNode
+        guard AudioUnitSetProperty(input.audioUnit!, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &id, 4) == noErr else { return }
+        let inFmt = input.outputFormat(forBus: 0), outFmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
+        guard let conv = AVAudioConverter(from: inFmt, to: outFmt) else { return }
+        input.installTap(onBus: 0, bufferSize: 1024, format: inFmt) { [unowned self] buf, _ in
+            let out = AVAudioPCMBuffer(pcmFormat: outFmt, frameCapacity: AVAudioFrameCount(Double(buf.frameLength) * 48000 / inFmt.sampleRate) + 16)!
+            var fed = false
+            conv.convert(to: out, error: nil) { _, status in
+                if fed { status.pointee = .noDataNow; return nil }
+                fed = true; status.pointee = .haveData; return buf
+            }
+            DispatchQueue.main.async { self.write(UnsafeBufferPointer(start: out.floatChannelData![0], count: Int(out.frameLength))) }
+        }
+        do { try e.start(); fallback = e; log("DJI stream down -> built-in mic -> \(outputDevice ?? "recording")") }
+        catch { log("built-in mic failed: \(error)") }
     }
     func start(device: String) -> Bool {
         guard let id = devices().first(where: { name($0) == device }) else { log("no audio device named \(device) (is BlackHole installed?)"); return false }
@@ -232,11 +258,15 @@ bridge = b
 
 // MARK: dictation
 
-var dictationStart = Date()
+var optionDown = false
+NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { optionDown = $0.modifierFlags.contains(.option); updateSource() }
+func updateSource() { b.useBuiltInMic((optionDown || holding) && !spp.streaming) }
+
+var dictationStart = Date(), startedWithStream = false
 
 func startDictation() {
     guard !holding else { return }
-    holding = true; dictationStart = Date()
+    holding = true; dictationStart = Date(); startedWithStream = spp.streaming
     if hexMode { log("LINK press -> recording"); b.rec = []; b.recording = true; return }
     log("LINK press -> hold Option (dictation on)"); setOption(true)
 }
@@ -297,10 +327,10 @@ guard findMic() != nil else { log("no paired DJI Mic Mini found; pair it in Syst
 log("ready\(dry ? " (dry run)" : ""): LINK = dictation on/off\(hexMode ? " (hex transcribe)" : ""), POWER = Enter")
 var lastReconnect = Date.distantPast
 Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-    keepOutputOffMic()
+    keepOutputOffMic(); updateSource()
     if holding, Date().timeIntervalSince(dictationStart) > maxDictationSeconds { stopDictation("time limit") }
     if spp.streaming, Date().timeIntervalSince(spp.lastData) > 1.5 { spp.streaming = false; log("button stream off (is an app using the DJI as microphone?)") }
-    if holding, Date().timeIntervalSince(spp.lastData) > 3 { stopDictation("stream lost") }
+    if holding, startedWithStream, Date().timeIntervalSince(spp.lastData) > 3 { stopDictation("stream lost") }  // LINK could not stop it any more
     // The mic sometimes stops the stream for good (seen after a CoreAudio restart). A fresh
     // baseband connection brings it back.
     if Date().timeIntervalSince(spp.lastRx) > 15, Date().timeIntervalSince(lastReconnect) > 60, let d = findMic(), d.isConnected() {
