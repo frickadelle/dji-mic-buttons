@@ -119,6 +119,7 @@ struct Row<Trailing: View>: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill").foregroundStyle(ok ? .green : .orange)
+                .accessibilityLabel(ok ? "Ready" : "Needs setup")
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).font(.system(size: 13, weight: .medium))
                 Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -126,6 +127,14 @@ struct Row<Trailing: View>: View {
             Spacer(minLength: 4)
             trailing
         }
+    }
+}
+
+struct SwitchRow: View {
+    let title: String
+    @Binding var isOn: Bool
+    var body: some View {
+        HStack { Text(title); Spacer(); Toggle(title, isOn: $isOn).labelsHidden().toggleStyle(.switch).controlSize(.small) }
     }
 }
 
@@ -144,6 +153,7 @@ struct Section<Content: View>: View {
 
 struct Panel: View {
     @ObservedObject var m: Model
+    @State private var showLog = false
     var installed: [DictationApp] { knownApps.filter { $0.url != nil } }
     var current: DictationApp? { knownApps.first { $0.id == m.appID } }
 
@@ -189,21 +199,25 @@ struct Panel: View {
                     Text(current?.id == "anomaly.hex" ? "Hex is set to BlackHole 2ch with sounds off."
                          : "In \(current?.name ?? "the app"): microphone → \"System Default\" or \"BlackHole 2ch\", sounds off.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Picker("Link holds", selection: $m.key) {
-                        ForEach(["option", "fn", "control", "command"], id: \.self) { Text($0).tag($0) }
-                    }.pickerStyle(.segmented)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Link holds").font(.caption).foregroundStyle(.secondary)
+                        Picker("Link holds", selection: $m.key) {
+                            ForEach(["option", "fn", "control", "command"], id: \.self) { Text($0).tag($0) }
+                        }.pickerStyle(.segmented).labelsHidden()
+                    }
                 }
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Toggle("Power button = Enter", isOn: $m.powerIsEnter)
-                Toggle("Open at login", isOn: Binding(get: { m.loginItem }, set: { m.loginItem = $0 }))
-            }.toggleStyle(.switch).controlSize(.small)
+                SwitchRow(title: "Power button = Enter", isOn: $m.powerIsEnter)
+                SwitchRow(title: "Open at login", isOn: Binding(get: { m.loginItem }, set: { m.loginItem = $0 }))
+            }
 
-            DisclosureGroup("Log") {
+            // A plain title only reacts on its chevron on macOS; a button makes the word clickable too.
+            DisclosureGroup(isExpanded: $showLog) {
                 Text(m.lines.joined(separator: "\n")).font(.system(size: 10, design: .monospaced)).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            }.font(.caption)
+            } label: { Button("Log") { showLog.toggle() }.buttonStyle(.plain) }.font(.caption)
 
             HStack {
                 Text("LINK: dictation on/off · POWER: Enter").font(.caption2).foregroundStyle(.secondary)
