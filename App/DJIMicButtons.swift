@@ -107,7 +107,9 @@ let knownApps = [
     }
 
     func openAccessibility() {
+        // Registers the app in the list; macOS shows its own prompt only once, so also open the pane.
         AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
     }
 }
 
