@@ -38,6 +38,12 @@ let enterKeys: [(id: String, symbol: String)] = [("shift", "shift"), ("control",
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { _ in Task { @MainActor in self.refresh() } }
     }
 
+    // After a phone used the mic, the mic only reconnects to the phone; the Mac has to call it itself.
+    func connectMic() {
+        (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice])?.first { $0.name?.hasPrefix("DJI Mic Mini") == true }?.openConnection()
+        refresh()
+    }
+
     func refresh() {
         blackHole = FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver")
         trusted = AXIsProcessTrusted()
@@ -175,8 +181,9 @@ struct Panel: View {
             if !(m.micConnected && m.blackHole && m.trusted) {
                 Section(title: "Setup") {
                     if !m.micConnected {
-                        Row(ok: false, title: "DJI Mic Mini", detail: m.micPaired ? "Paired, not connected: take it out of the case" : "Pair it in System Settings › Bluetooth") {
+                        Row(ok: false, title: "DJI Mic Mini", detail: m.micPaired ? "Not connected. Out of the case? Then the phone may still hold it." : "Pair it in System Settings › Bluetooth") {
                             if !m.micPaired { Button("Open") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.BluetoothSettings")!) } }
+                            else { Button("Connect") { m.connectMic() } }
                         }
                     }
                     if !m.blackHole {
