@@ -32,7 +32,16 @@ Keep your app on "BlackHole 2ch" at all times. If the DJI is off, out of range o
 
 No virtual device? `dji-mic-buttons --hex` records between two Link presses, transcribes with `hex transcribe` and pastes the text. You lose Hex's live overlay, output steps and history.
 
-## Install
+## Install (app)
+
+1. Build it once: `./build-app.sh`. This makes `build/DJI-Mic-Buttons.zip` to share.
+2. Unzip, move **DJI Mic Buttons** to Applications and open it. The app is not notarized, so the first time right-click it and choose Open.
+3. The window shows every step with a button: pair the DJI, install BlackHole, allow Accessibility. Pick your dictation app; the app sets the hold key (and Hex's microphone) for you.
+4. Turn on "Open at login".
+
+The app sets the macOS default microphone to BlackHole, so apps on "System Default" need no change.
+
+## Install (command line only)
 
 Needs macOS on Apple silicon, [Homebrew](https://brew.sh), Xcode command line tools, and the DJI Mic Mini transmitter paired in System Settings > Bluetooth.
 
