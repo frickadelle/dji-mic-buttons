@@ -28,6 +28,8 @@ DJI Mic Mini ──Bluetooth, channel 12──► dji-mic-buttons
                                         └─ Power       → Enter
 ```
 
+Keep your app on "BlackHole 2ch" at all times. If the DJI is off, out of range or busy, the tool feeds BlackHole from the Mac's built-in microphone while the right Option key is held (keyboard or Link), so dictation still works without touching any setting.
+
 No virtual device? `dji-mic-buttons --hex` records between two Link presses, transcribes with `hex transcribe` and pastes the text. You lose Hex's live overlay, output steps and history.
 
 ## Install
