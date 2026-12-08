@@ -70,7 +70,7 @@ Other apps (Zoom, Meet, …): select "BlackHole 2ch" as microphone. To make it t
 
 - **No app may use the DJI directly**, neither as microphone nor as speaker. That opens the headset link and the buttons go silent until it closes. The tool moves the system output off the DJI automatically; set microphones to BlackHole yourself.
 - **Turn off start/stop sounds** in your dictation app if they play through the DJI.
-- If the stream stops for 15 s, the tool reconnects the mic by itself.
+- If the stream stops for 45 s, the tool reconnects the mic by itself. The tool also keeps the macOS default input and output off the DJI.
 
 ## Troubleshooting
 

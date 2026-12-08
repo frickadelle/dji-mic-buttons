@@ -142,6 +142,11 @@ func keepOutputOffMic() {
         AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, 4, &id)
         log("output was the DJI -> moved to the built-in speakers")
     }
+    var a = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    let cur = uInt32(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultInputDevice)
+    guard name(cur)?.hasPrefix("DJI") == true, let v = outputDevice, var id = devices().first(where: { name($0) == v }) else { return }
+    AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &a, 0, nil, 4, &id)
+    log("default input was the DJI -> moved to \(v)")
 }
 
 // MARK: audio: LC3 frames -> PCM -> virtual input
@@ -197,6 +202,8 @@ final class Bridge {
         catch { log("built-in mic failed: \(error)") }
     }
     func start(device: String) -> Bool {
+        // A new engine first opens the default output; if that is still the DJI, it opens SCO and kills the stream.
+        keepOutputOffMic()
         guard let id = devices().first(where: { name($0) == device }) else { log("no audio device named \(device) (is BlackHole installed?)"); return false }
         let e = AVAudioEngine(), fmt = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!
         var dev = id
@@ -356,9 +363,9 @@ Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
     if spp.streaming, Date().timeIntervalSince(spp.lastData) > 1.5 { spp.streaming = false; log("button stream off (is an app using the DJI as microphone?)") }
     if holding, startedWithStream, Date().timeIntervalSince(spp.lastData) > 3 { stopDictation("stream lost") }  // LINK could not stop it any more
     // The mic sometimes stops the stream for good (seen after a CoreAudio restart). A fresh
-    // baseband connection brings it back.
-    if Date().timeIntervalSince(spp.lastRx) > 15, Date().timeIntervalSince(lastReconnect) > 60, let d = findMic(), d.isConnected() {
-        lastReconnect = Date(); log("stream silent for 15 s -> reconnecting the mic")
+    // baseband connection brings it back. Not sooner: after a reconnect the stream often pauses ~30 s by itself.
+    if Date().timeIntervalSince(spp.lastRx) > 45, Date().timeIntervalSince(lastReconnect) > 120, let d = findMic(), d.isConnected() {
+        lastReconnect = Date(); log("stream silent for 45 s -> reconnecting the mic")
         spp.close(); d.closeConnection()
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { d.openConnection(); spp.lastData = Date(); spp.lastRx = Date() }
         return
