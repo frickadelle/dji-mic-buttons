@@ -40,6 +40,9 @@ func crc8(_ b: ArraySlice<UInt8>) -> UInt8 {
 
 final class StreamParser {
     private var buf = [UInt8](), status = [UInt8]()
+    // A retry or a stream of broken packets cannot carry a LINK release.
+    private(set) var lastStatus = Date.distantPast
+    func buttonsLost(at now: Date) -> Bool { now.timeIntervalSince(lastStatus) > 3 }
     var onMessage: ([UInt8]) -> Void = { _ in }
     var onAudio: (UInt8, ArraySlice<UInt8>) -> Void = { _, _ in }  // sequence, one 111-byte LC3 frame
     func feed(_ data: [UInt8]) {
@@ -64,6 +67,7 @@ final class StreamParser {
         status.append(b); if status.count > 22 { status.removeFirst() }
         guard status.count == 22, status[0] == 0x55, status[1] & 0x7f == 22, status[7] == 1, status[8] == 0x77,
               crc8(status[10...]) == status[9] else { return }
+        lastStatus = Date()
         onMessage(status); status.removeAll()
     }
 }
@@ -75,6 +79,11 @@ if let i = args.firstIndex(of: "--selftest") {
     p.onAudio = { _, f in frames += 1; precondition(f.count == 111) }
     for c in stride(from: 0, to: d.count, by: 997) { p.feed(Array(d[c..<min(c + 997, d.count)])) }  // odd chunking on purpose
     precondition(n == 73 && frames == 1610, "expected 73 messages / 1610 frames, got \(n) / \(frames)")
+    // A valid transport frame without button status must not postpone release.
+    let last = p.lastStatus
+    precondition(last != .distantPast && !p.buttonsLost(at: last.addingTimeInterval(3)))
+    p.feed([0xaa, 0, 0, 0xa5])
+    precondition(p.lastStatus == last && p.buttonsLost(at: last.addingTimeInterval(3.01)))
     print("selftest ok: \(n) messages, \(frames) audio frames"); exit(0)
 }
 
@@ -365,7 +374,7 @@ Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
     keepOutputOffMic(); updateSource()
     if holding, Date().timeIntervalSince(dictationStart) > maxDictationSeconds { stopDictation("time limit") }
     if spp.streaming, Date().timeIntervalSince(spp.lastData) > 1.5 { spp.streaming = false; log("button stream off (is an app using the DJI as microphone?)") }
-    if holding, startedWithStream, Date().timeIntervalSince(spp.lastData) > 3 { stopDictation("stream lost") }  // LINK could not stop it any more
+    if holding, startedWithStream, spp.parser.buttonsLost(at: Date()) { stopDictation("stream lost") }  // LINK could not stop it any more
     // The mic sometimes stops the stream for good (seen after a CoreAudio restart). A fresh
     // baseband connection brings it back. Not sooner: after a reconnect the stream often pauses ~30 s by itself.
     if Date().timeIntervalSince(spp.lastRx) > 45, Date().timeIntervalSince(lastReconnect) > 120, let d = findMic(), d.isConnected() {
